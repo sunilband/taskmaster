@@ -285,8 +285,21 @@ function PageButton({ label, page, enabled, params }: PageButtonProps) {
 export function TaskListSkeleton() {
   return (
     <div className="grid gap-4" role="status" aria-label="Loading tasks">
-      <Skeleton className="h-18" />
-      <Skeleton className="h-96" />
+      <div className="flex gap-2">
+        {STATUSES.map((status) => (
+          <Skeleton key={status} className="h-23 flex-1 rounded-xl" />
+        ))}
+      </div>
+      <div className="glass overflow-hidden rounded-2xl [--card:var(--card-dense)]">
+        {Array.from({ length: 8 }, (_, row) => (
+          <div key={row} className="flex h-14 items-center gap-6 border-b px-4 last:border-b-0">
+            <Skeleton className="h-4 flex-1" />
+            <Skeleton className="h-4 flex-1 max-lg:hidden" />
+            <Skeleton className="h-5 w-20 rounded-full" />
+            <Skeleton className="h-4 w-16" />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

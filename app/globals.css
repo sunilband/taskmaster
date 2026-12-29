@@ -104,6 +104,104 @@
   background-color: color-mix(in oklch, --value(--color-*) 20%, transparent);
 }
 
+/* A band of light that sweeps across anything still loading. */
+@utility loading-sheen {
+  position: relative;
+  overflow: hidden;
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    translate: -100%;
+    background: linear-gradient(100deg, transparent 20%, rgb(255 190 140 / 0.28) 50%, transparent 80%);
+    animation: loading-sheen 1.6s ease-in-out infinite;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &::after {
+      content: none;
+    }
+  }
+}
+@keyframes loading-sheen {
+  to {
+    translate: 100%;
+  }
+}
+
+/* The splash, only in the installed app. It starts out identical to the launch image the phone shows before it. */
+.splash {
+  display: none;
+}
+@media (display-mode: standalone) {
+  html:not([data-launched]) .splash {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    background: var(--background);
+    pointer-events: none;
+    animation: splash-out 1.5s ease-in both;
+  }
+}
+.splash::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(60% 45% at 50% 105%, #ff8f52, #d4200c 35%, transparent);
+  animation: splash-heat 1.5s ease-out both;
+}
+.splash > * {
+  grid-area: 1 / 1;
+  position: relative;
+}
+.splash > svg {
+  overflow: visible;
+  animation: splash-glow 1.5s ease-out both;
+}
+.splash > p {
+  margin-top: 13rem;
+  animation: splash-name 1.5s ease-out both;
+}
+@keyframes splash-out {
+  0%, 75% {
+    opacity: 1;
+    visibility: visible;
+  }
+  100% {
+    opacity: 0;
+    visibility: hidden;
+  }
+}
+@keyframes splash-heat {
+  0% {
+    opacity: 0;
+    translate: 0 40%;
+  }
+  60%, 100% {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+@keyframes splash-glow {
+  0% {
+    filter: drop-shadow(0 0 0 transparent);
+  }
+  50%, 100% {
+    filter: drop-shadow(0 0 28px rgb(255 110 40 / 0.9));
+  }
+}
+@keyframes splash-name {
+  0%, 15% {
+    opacity: 0;
+    translate: 0 0.75rem;
+  }
+  50%, 100% {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
 /* What the page looks like before the shader starts. */
 .aurora {
   background: radial-gradient(70% 90% at 90% 80%, #8f1d0a, transparent), radial-gradient(60% 70% at 60% 0%, #4a0b07, transparent), #140504;
