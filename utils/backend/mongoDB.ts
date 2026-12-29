@@ -1,17 +1,6 @@
+import "server-only";
 import mongoose from "mongoose";
+import { env } from "./env";
 
-export const connectDB = async () => {
-    try {
-        const conn = await mongoose.connect(process.env.NEXT_PUBLIC_MONGO_URI as string,{
-            dbName:"TaskMaster"
-        });
-        console.log(`MongoDB Connected: ${conn.connection.host}`);
-    } catch (error) {
-        // @ts-ignore
-        console.error(`Error: ${error.message}`);
-        process.exit(1);
-    }
-}
-
-
-
+// Mongoose reuses the open connection, so calling this on every request is cheap.
+export const connectDB = () => mongoose.connect(env("MONGO_URI"), { dbName: "TaskMaster" });

@@ -1,151 +1,86 @@
 "use server";
 
-import { UserModel } from "@/utils/backend/userModel";
+import mongoose from "mongoose";
+import { refresh } from "next/cache";
+import type { ActionResponse, ITask } from "@/types";
+import { getCurrentUser } from "@/utils/backend/session";
 import { TaskModel } from "@/utils/backend/taskModel";
-import { connectDB } from "@/utils/backend/mongoDB";
-import jwt from "jsonwebtoken";
-import { revalidatePath } from "next/cache";
-import { cookies } from "next/headers";
+import { toTask } from "@/utils/backend/tasks";
 
-import { ActionResponse } from "@/types/index";
+// What Quill saves for a blank editor. The schema requires a description, and old tasks already hold this.
+const BLANK_DESCRIPTION = "<p><br></p>";
 
-async function getAuthenticatedUser() {
-  const token = cookies().get("taskmastertoken")?.value;
-  if (!token) return null;
+function readTask(formData: FormData) {
+  const text = (name: string) => {
+    const value = formData.get(name);
+    return typeof value === "string" ? value : "";
+  };
+  return {
+    task: text("task").trim(),
+    // Browsers submit line breaks as CRLF; stored descriptions use LF.
+    desc: text("desc").replace(/\r\n/g, "\n") || BLANK_DESCRIPTION,
+    priority: text("priority"),
+    status: text("status"),
+  };
+}
 
+/** Runs a change for the signed-in user, then refreshes the list. */
+async function change(run: (userId: string) => Promise<ActionResponse>): Promise<ActionResponse> {
   try {
-    await connectDB();
-    const verified = jwt.verify(
-      token,
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
-    ) as any;
-
-    // Check if token is valid
-    if (!verified || !verified.id) return null;
-
-    const user = await UserModel.findById(verified.id);
-    return user;
+    const user = await getCurrentUser();
+    if (!user) return { error: "You're logged out. Log in and try again." };
+    const result = await run(user.id);
+    // Not revalidatePath: tasks are never cached, and that would throw away the prebuilt page shell.
+    if (!result.error) refresh();
+    return result;
   } catch (error) {
-    return null;
+    if (error instanceof mongoose.Error.ValidationError) return { error: "Fill in the title, priority and status." };
+    console.error(error);
+    return { error: "Something went wrong on our side. Try again in a moment." };
   }
 }
 
-export async function getTasks(token?: string): Promise<ActionResponse> {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) return { success: false, error: "Unauthorized" };
+// `id` comes from the client, so check its shape and always scope to the owner.
+const owned = (id: unknown, user: string) =>
+  typeof id === "string" && mongoose.isObjectIdOrHexString(id) ? { _id: id, user } : null;
 
-    const allTasks = await TaskModel.find({ user: user._id }).sort({
-      createdAt: -1,
-    });
+const NOT_FOUND = { error: "That task no longer exists." };
 
-    // Serialize for client
-    const serializedTasks = allTasks.map((task) => ({
-      _id: task._id.toString(),
-      id: task._id.toString(), // Keep backwards compatibility if needed
-      task: task.task,
-      desc: task.desc,
-      priority: task.priority,
-      status: task.status,
-      user: task.user.toString(),
-      createdAt: task.createdAt.toISOString(),
-      updatedAt: task.updatedAt.toISOString(),
-    }));
-
-    return { success: true, data: serializedTasks };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+export async function createTaskAction(formData: FormData) {
+  return change(async (user) => {
+    // readTask returns plain strings; the schema enums reject unknown values.
+    await new TaskModel({ ...readTask(formData), user }).save();
+    return { message: "Task added" };
+  });
 }
 
-export async function createTaskAction(
-  prevState: any,
-  formData: FormData,
-): Promise<ActionResponse> {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) return { success: false, error: "Unauthorized" };
-
-    const task = formData.get("task") as string;
-    const desc = formData.get("desc") as string;
-    const priority = formData.get("priority") as string;
-    const status = formData.get("status") as string;
-
-    if (!task || !desc || !priority || !status) {
-      return { success: false, error: "Incomplete data" };
-    }
-
-    const newTask = await TaskModel.create({
-      task,
-      desc,
-      priority,
-      status,
-      user: user._id,
-    });
-
-    revalidatePath("/");
-    return { success: true, message: "Task created!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+export async function updateTaskAction(formData: FormData) {
+  return change(async (user) => {
+    const filter = owned(formData.get("id"), user);
+    const task = filter && (await TaskModel.findOne(filter));
+    if (!task) return NOT_FOUND;
+    await task.set(readTask(formData)).save();
+    return { message: "Changes saved" };
+  });
 }
 
-export async function updateTaskAction(
-  prevState: any,
-  formData: FormData,
-): Promise<ActionResponse> {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) return { success: false, error: "Unauthorized" };
-
-    const id = formData.get("id") as string;
-    const taskTitle = formData.get("task") as string;
-    const desc = formData.get("desc") as string;
-    const priority = formData.get("priority") as string;
-    const status = formData.get("status") as string;
-
-    const task = await TaskModel.findById(id);
-    if (!task) return { success: false, error: "No task found" };
-
-    if (task.user.toString() !== user._id.toString()) {
-      return { success: false, error: "Not authorized" };
-    }
-
-    await TaskModel.findByIdAndUpdate(
-      id,
-      { task: taskTitle, desc, priority, status },
-      { new: true },
-    );
-
-    revalidatePath("/");
-    return { success: true, message: "Task updated!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+export async function deleteTaskAction(formData: FormData) {
+  return change(async (user) => {
+    const filter = owned(formData.get("id"), user);
+    const task = filter && (await TaskModel.findOneAndDelete(filter));
+    if (!task) return NOT_FOUND;
+    return { message: "Task deleted", task: toTask(task) };
+  });
 }
 
-export async function deleteTaskAction(
-  prevState: any,
-  formData: FormData,
-): Promise<ActionResponse> {
-  try {
-    const user = await getAuthenticatedUser();
-    if (!user) return { success: false, error: "Unauthorized" };
-
-    const id = formData.get("id") as string;
-
-    const deletedTask = await TaskModel.findOneAndDelete({
-      _id: id,
-      user: user._id,
-    });
-
-    if (!deletedTask) {
-      return { success: false, error: "Task not found" };
-    }
-
-    revalidatePath("/");
-    return { success: true, message: "Task Deleted!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+/** Undoes a delete by saving the task again with its original id and dates. */
+export async function restoreTaskAction(task: ITask) {
+  return change(async (user) => {
+    const filter = owned(task?._id, user);
+    if (!filter) return NOT_FOUND;
+    // Field by field, because the browser could send anything; the schema checks the values.
+    const { task: title, desc, priority, status, createdAt, updatedAt } = task;
+    await new TaskModel({ ...filter, task: title, desc, priority, status, createdAt, updatedAt }).save({ timestamps: false });
+    return { message: "Task restored" };
+  });
 }

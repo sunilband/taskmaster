@@ -1,13 +1,13 @@
 import mongoose from "mongoose";
+import { PRIORITIES, STATUSES } from "@/types";
 
 const schema = new mongoose.Schema(
   { 
     id: {
         type: mongoose.Schema.Types.ObjectId,
-        default: function() {
-            // @ts-ignore
+        default: function (this: { _id: mongoose.Types.ObjectId }) {
           return this._id;
-        }
+        },
       },
     task: {
       type: String,
@@ -19,12 +19,12 @@ const schema = new mongoose.Schema(
     },
     priority: {
       type: String,
-      enum: ["Low", "Medium", "High"],
+      enum: PRIORITIES,
       required: true,
     },
     status: {
       type: String,
-      enum: ["Active", "Inactive", "Completed"],
+      enum: STATUSES,
       required: true,
     },
     user: {
@@ -34,6 +34,5 @@ const schema = new mongoose.Schema(
   },
   { timestamps: true }
 );
-// @ts-ignore
-mongoose.models = {};
-export const TaskModel = mongoose.model("Task", schema);
+const createModel = () => mongoose.model("Task", schema);
+export const TaskModel = (mongoose.models.Task as ReturnType<typeof createModel>) ?? createModel();

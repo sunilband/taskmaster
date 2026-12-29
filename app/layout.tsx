@@ -1,54 +1,31 @@
 import "./globals.css";
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
-import { Providers } from "./providers";
-import Nav from "@/components/Nav/Nav";
-import { ToastContainer } from "react-toastify";
-import "react-toastify/dist/ReactToastify.css";
-import { UserProvider } from "@/context/userContexts";
-import { cookies } from "next/headers";
-import { getUser } from "@/app/actions/auth";
+import type { Metadata, Viewport } from "next";
+import { Geist } from "next/font/google";
 import RegisterSW from "@/components/register-sw";
+import { Toaster } from "@/components/ui/sonner";
+import { SITE_URL, TAGLINE } from "@/utils/site";
 
-const inter = Inter({ subsets: ["latin"] });
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
 
 export const metadata: Metadata = {
-  title: "Task Master",
-  description:
-    "Task Master is a task management and notes taking app built with Next.js and NextUI. It uses MongoDB for database and JWT for authentication.",
+  metadataBase: new URL(SITE_URL),
+  title: { default: "Task Master", template: "%s | Task Master" },
+  description: `${TAGLINE} Add details, set priorities, and see at a glance what is active, paused and done.`,
   manifest: "/manifest.json",
-  themeColor: "#111111",
-  appleWebApp: {
-    capable: true,
-    statusBarStyle: "default",
-    title: "Task Master",
-  },
-  icons: {
-    apple: "/apple-touch-icon.png",
-  },
+  appleWebApp: { capable: true, statusBarStyle: "default", title: "Task Master" },
+  openGraph: { type: "website", siteName: "Task Master", locale: "en" },
+  twitter: { card: "summary_large_image" },
 };
 
-export default async function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
-  const token = cookies().get("taskmastertoken")?.value || "";
-  const user = await getUser(token);
+export const viewport: Viewport = { themeColor: "#ffffff" };
 
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className="light">
-      <body>
-        <UserProvider user={user}>
-          <Providers>
-            <>
-              <Nav />
-              {children}
-            </>
-            <ToastContainer />
-            <RegisterSW />
-          </Providers>
-        </UserProvider>
+    <html lang="en" className={geist.variable}>
+      <body className="antialiased">
+        {children}
+        <Toaster position="bottom-center" />
+        <RegisterSW />
       </body>
     </html>
   );
