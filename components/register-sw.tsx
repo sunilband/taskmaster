@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import '@/utils/installPrompt'; // Loaded on every page, so the install event is never missed.
 
 export default function RegisterSW() {
   useEffect(() => {

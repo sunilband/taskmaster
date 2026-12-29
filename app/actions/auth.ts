@@ -1,333 +1,213 @@
 "use server";
 
-import { UserModel } from "@/utils/backend/userModel";
-import { connectDB } from "@/utils/backend/mongoDB";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
+import { refresh } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
-import { sendMail } from "@/utils/mailService";
-import { ActionResponse, IUserContext } from "@/types/index";
+import type { ActionResponse } from "@/types";
+import { env } from "@/utils/backend/env";
+import { sendRecoveryMail } from "@/utils/backend/mail";
+import { connectDB } from "@/utils/backend/mongoDB";
+import { countAttempt, countRecoveryMail } from "@/utils/backend/rateLimit";
+import { createSession, getCurrentUser, isOutdated, SESSION_COOKIE, verifyToken } from "@/utils/backend/session";
+import { TaskModel } from "@/utils/backend/taskModel";
+import { UserModel } from "@/utils/backend/userModel";
 
-export async function loginAction(
-  prevState: any,
-  formData: FormData,
-): Promise<ActionResponse> {
-  try {
-    const email = formData.get("email") as string;
-    const password = formData.get("password") as string;
+const MIN_PASSWORD = 6;
+const LOGGED_OUT = "You're logged out. Log in and try again.";
 
-    if (!email || !password) {
-      return { success: false, error: "Incomplete data" };
-    }
+// Server actions are public endpoints, so a field may be missing or a file.
+const text = (formData: FormData, name: string) => {
+  const value = formData.get(name);
+  return typeof value === "string" ? value : "";
+};
 
-    await connectDB();
-
-    let user = await UserModel.findOne({ email }).select("+password");
-    if (!user) {
-      return { success: false, error: "Invalid credentials" };
-    }
-
-    let decryptedPass = bcrypt.compareSync(password, user.password);
-
-    if (!decryptedPass) {
-      return { success: false, error: "Invalid credentials" };
-    }
-
-    const token = jwt.sign(
-      { id: user._id },
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
-    );
-
-    cookies().set({
-      name: "taskmastertoken",
-      value: token,
-      path: "/",
-      maxAge: 15 * 24 * 60 * 60 * 1000,
-    });
-
-    return {
-      success: true,
-      message: "Welcome back " + user.name + "!",
-      user: {
-        name: user.name,
-        email: user.email,
-        token: token,
-      },
-    };
-  } catch (error: any) {
-    return { success: false, error: error.message };
+function failure(error: unknown): string {
+  if (error instanceof mongoose.Error.ValidationError) {
+    return Object.values(error.errors)[0].message;
   }
+  console.error(error);
+  return "Something went wrong on our side. Try again in a moment.";
 }
 
-export async function signupAction(
-  prevState: any,
-  formData: FormData,
-): Promise<ActionResponse> {
-  try {
-    const name = formData.get("name") as string;
-    const email = formData.get("email") as string;
-    const password = formData.get("password") as string;
-
-    if (!name || !email || !password) {
-      return { success: false, error: "Incomplete data" };
-    }
-
-    await connectDB();
-
-    let user = await UserModel.findOne({ email });
-    if (user) {
-      return { success: false, error: "User already exists" };
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-    await UserModel.create({ name, email, password: hashedPassword });
-
-    return { success: true, message: "User created!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+function passwordProblem(password: string, confirmPassword: string) {
+  if (password.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters for your password.`;
+  if (password !== confirmPassword) return "The two passwords don't match.";
 }
 
-export async function getUser(token: string): Promise<IUserContext | null> {
+/** Finds the user if the password is right, limiting how often it can be guessed. */
+async function authenticate(filter: { email: string; _id?: string }, password: string, mismatch: string) {
+  await connectDB();
+  const attempt = await countAttempt(filter.email);
+  if (attempt.blocked) return { error: "Too many attempts. Try again in 15 minutes." };
+
+  const user = await UserModel.findOne(filter).select("+password");
+  if (!user || !(await bcrypt.compare(password, user.password))) return { error: mismatch };
+  await attempt.refund();
+  return { user };
+}
+
+const setPassword = async (id: string, password: string) =>
+  UserModel.findByIdAndUpdate(id, {
+    password: await bcrypt.hash(password, 10),
+    // Whole seconds, because that is all a token's issue time holds.
+    passwordChangedAt: new Date(Math.floor(Date.now() / 1000) * 1000),
+  });
+
+export async function loginAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const email = text(formData, "email");
+  const password = text(formData, "password");
+  const values = { email };
+  if (!email || !password) return { error: "Enter your email and password.", values };
+
   try {
-    if (!token) return null;
-
-    await connectDB();
-    const verified = jwt.verify(
-      token,
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
-    ) as any;
-
-    let user = await UserModel.findById(verified.id);
-    if (!user) return null;
-
-    // Convert ObjectId to string to pass to Client Components
-    return {
-      _id: user._id.toString(),
-      name: user.name,
-      email: user.email,
-      token: token,
-    };
+    const { user, error } = await authenticate({ email }, password, "That email and password don't match.");
+    if (!user) return { error, values };
+    await createSession(user._id.toString());
   } catch (error) {
-    return null;
+    return { error: failure(error), values };
+  }
+  redirect("/tasks");
+}
+
+export async function signupAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const name = text(formData, "name").trim();
+  const email = text(formData, "email");
+  const password = text(formData, "password");
+  const values = { name, email };
+  if (!name || !email) return { error: "Enter your name and email.", values };
+
+  const problem = passwordProblem(password, text(formData, "confirmPassword"));
+  if (problem) return { error: problem, values };
+
+  try {
+    await connectDB();
+    if (await UserModel.exists({ email })) {
+      return { error: "That email already has an account. Log in instead.", values };
+    }
+    const user = await UserModel.create({ name, email, password: await bcrypt.hash(password, 10) });
+    await createSession(user._id.toString());
+  } catch (error) {
+    return { error: failure(error), values };
+  }
+  redirect("/tasks");
+}
+
+export async function sendRecoveryEmailAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const email = text(formData, "email");
+  const values = { email };
+  if (!email) return { error: "Enter your email.", values };
+
+  try {
+    await connectDB();
+    const user = await UserModel.findOne({ email });
+    if (!user) return { error: "No account uses that email.", values };
+
+    const token = jwt.sign({ _id: user._id.toString() }, env("JWT_SECRET"), { expiresIn: "1h" });
+    const link = `${env("RECOVERY_URL")}?verifyToken=${token}`;
+
+    const mail = await countRecoveryMail(email);
+    if (mail.blocked) {
+      return {
+        error: "We already sent two reset links to this email in the last day. Check your spam folder, or try again tomorrow.",
+        values,
+      };
+    }
+    try {
+      await sendRecoveryMail(email, user.name, link);
+    } catch (error) {
+      await mail.refund();
+      throw error;
+    }
+    return { message: `We sent a reset link to ${email}. It works for one hour.` };
+  } catch (error) {
+    return { error: failure(error), values };
   }
 }
 
-export async function verifyEmailAction(
-  token: string,
-): Promise<ActionResponse> {
-  try {
-    const { name, email, password } = jwt.verify(
-      token,
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
-    ) as any;
+export async function resetPasswordAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const password = text(formData, "password");
+  const problem = passwordProblem(password, text(formData, "confirmPassword"));
+  if (problem) return { error: problem };
 
-    if (!name || !email || !password) {
-      return { success: false, error: "Incomplete data" };
-    }
+  try {
+    const claims = verifyToken(text(formData, "token"));
+    // Links sent by the old app never expire, so only accept tokens that do.
+    if (!claims?._id || !claims.exp) return { error: "This reset link has expired. Request a new one." };
 
     await connectDB();
+    const user = await UserModel.findById(claims._id);
+    if (!user) return { error: "That account no longer exists." };
+    if (isOutdated(claims, user.passwordChangedAt)) return { error: "This reset link was already used. Request a new one." };
+    await setPassword(user._id.toString(), password);
+    await createSession(user._id.toString());
+  } catch (error) {
+    return { error: failure(error) };
+  }
+  redirect("/tasks");
+}
 
-    let user = await UserModel.findOne({ email });
-    if (user) {
-      return { success: false, error: "User already exists" };
-    }
+export async function logoutAction() {
+  (await cookies()).delete(SESSION_COOKIE);
+  redirect("/login");
+}
 
-    const hashedPassword = await bcrypt.hash(password.toString(), 10);
-    await UserModel.create({ name, email, password: hashedPassword });
+export async function updateNameAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const name = text(formData, "name").trim();
+  const values = { name };
+  if (!name) return { error: "Enter your name.", values };
 
-    return { success: true, message: "User created!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
+  try {
+    const user = await getCurrentUser();
+    if (!user) return { error: LOGGED_OUT, values };
+    await UserModel.updateOne({ _id: user.id }, { name });
+    refresh(); // The header shows the name too.
+    return { message: "Name saved.", values };
+  } catch (error) {
+    return { error: failure(error), values };
   }
 }
 
-export async function sendRecoveryEmailAction(
-  email: string,
-): Promise<ActionResponse> {
+export async function changePasswordAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
+  const password = text(formData, "password");
+  const problem = passwordProblem(password, text(formData, "confirmPassword"));
+  if (problem) return { error: problem };
+
   try {
-    if (!email) {
-      return { success: false, error: "Incomplete Data" };
-    }
-
-    await connectDB();
-
-    let user = await UserModel.findOne({ email });
-    if (!user) {
-      return { success: false, error: "User does not exist" };
-    }
-
-    const token = jwt.sign(
-      { _id: user._id },
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
+    const current = await getCurrentUser();
+    if (!current) return { error: LOGGED_OUT };
+    const { user, error } = await authenticate(
+      { _id: current.id, email: current.email },
+      text(formData, "currentPassword"),
+      "That isn't your current password.",
     );
-    const link = process.env.NEXT_PUBLIC_RECOVERY_URL + `?verifyToken=${token}`;
-
-    const html = `
-    <html xmlns="http://www.w3.org/1999/xhtml">
-<head>
-	<meta http-equiv="content-type" content="text/html; charset=utf-8">
-  	<meta name="viewport" content="width=device-width, initial-scale=1.0;">
-  <meta name="format-detection" content="telephone=no"/>
-	<style>
-/* Reset styles */ 
-body { margin: 0; padding: 0; min-width: 100%; width: 100% !important; height: 100% !important;}
-body, table, td, div, p, a { -webkit-font-smoothing: antialiased; text-size-adjust: 100%; -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; line-height: 100%; }
-table, td { mso-table-lspace: 0pt; mso-table-rspace: 0pt; border-collapse: collapse !important; border-spacing: 0; }
-img { border: 0; line-height: 100%; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic; }
-#outlook a { padding: 0; }
-.ReadMsgBody { width: 100%; } .ExternalClass { width: 100%; }
-.ExternalClass, .ExternalClass p, .ExternalClass span, .ExternalClass font, .ExternalClass td, .ExternalClass div { line-height: 100%; }
-@media all and (min-width: 560px) {
-	.container { border-radius: 8px; -webkit-border-radius: 8px; -moz-border-radius: 8px; -khtml-border-radius: 8px;}
-}
-a, a:hover {
-	color: #127DB3;
-}
-.footer a, .footer a:hover {
-	color: #999999;
-}
- 	</style>
-	<title>Password Recovery !</title>
-</head>
-<body topmargin="0" rightmargin="0" bottommargin="0" leftmargin="0" marginwidth="0" marginheight="0" width="100%" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; width: 100%; height: 100%; -webkit-font-smoothing: antialiased; text-size-adjust: 100%; -ms-text-size-adjust: 100%; -webkit-text-size-adjust: 100%; line-height: 100%;
-	background-color: #F0F0F0;
-	color: #000000;"
-	bgcolor="#F0F0F0"
-	text="#000000">
-<table width="100%" align="center" border="0" cellpadding="0" cellspacing="0" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; width: 100%;" class="background"><tr><td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0;"
-	bgcolor="#F0F0F0">
-<table border="0" cellpadding="0" cellspacing="0" align="center"
-	width="560" style="border-collapse: collapse; border-spacing: 0; padding: 0; width: inherit;
-	max-width: 560px;" class="wrapper">
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%;
-			padding-top: 20px;
-			padding-bottom: 20px;">
-			<div style="display: none; visibility: hidden; overflow: hidden; opacity: 0; font-size: 1px; line-height: 1px; height: 0; max-height: 0; max-width: 0;
-			color: #F0F0F0;" class="preheader">
-			Recover your account by resseting your password.	
-            </div>
-		</td>
-	</tr>
-</table>
-<table border="0" cellpadding="0" cellspacing="0" align="center"
-	bgcolor="#FFFFFF"
-	width="560" style="border-collapse: collapse; border-spacing: 0; padding: 0; width: inherit;
-	max-width: 560px;" class="container">
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%; font-size: 24px; font-weight: bold; line-height: 130%;
-			padding-top: 25px;
-			color: #000000;
-			font-family: sans-serif;" class="header">
-				Welcome ${user.name} !
-		</td>
-	</tr>
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-bottom: 3px; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%; font-size: 18px; font-weight: 300; line-height: 150%;
-			padding-top: 5px;
-			color: #000000;
-			font-family: sans-serif;" class="subheader">
-				Forgot your password ? no issues ..! .
-		</td>
-	</tr>
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0;
-			padding-top: 20px;" class="hero"><a target="_blank" style="text-decoration: none;"
-			href="https://github.com/konsav/email-templates/"><img border="0" vspace="0" hspace="0"
-			src="https://png.pngtree.com/thumb_back/fh260/back_our/20190614/ourmid/pngtree-internet-password-network-security-technology-background-image_122932.jpg"
-			alt="Please enable images to view this content" title="Hero Image"
-			width="560" style="
-			width: 100%;
-			max-width: 560px;
-			color: #000000; font-size: 13px; margin: 0; padding: 0; outline: none; text-decoration: none; -ms-interpolation-mode: bicubic; border: none; display: block;"/></a></td>
-	</tr>
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%; font-size: 17px; font-weight: 400; line-height: 160%;
-			padding-top: 25px; 
-			color: #000000;
-			font-family: sans-serif;" class="paragraph">
-				Click on the Reset button to reset your account password.
-        You will be redirected to the TaskMaster website.
-		</td>
-	</tr>
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%;
-			padding-top: 25px;
-			padding-bottom: 5px;" class="button"><a
-			href="${link}" target="_blank" style="text-decoration: underline;">
-				<table border="0" cellpadding="0" cellspacing="0" align="center" style="max-width: 240px; min-width: 120px; border-collapse: collapse; border-spacing: 0; padding: 0;"><tr><td align="center" valign="middle" style="padding: 12px 24px; margin: 0; text-decoration: underline; border-collapse: collapse; border-spacing: 0; border-radius: 4px; -webkit-border-radius: 4px; -moz-border-radius: 4px; -khtml-border-radius: 4px;"
-					bgcolor="#E9703E"><a target="_blank" style="text-decoration: underline;
-					color: #FFFFFF; font-family: sans-serif; font-size: 17px; font-weight: 400; line-height: 120%;"
-					href="${link}">
-						Reset Password
-					</a>
-			</td></tr></table></a>
-		</td>
-	</tr>
-	<tr>
-		<td align="center" valign="top" style="border-collapse: collapse; border-spacing: 0; margin: 0; padding: 0; padding-left: 6.25%; padding-right: 6.25%; width: 87.5%; font-size: 13px; font-weight: 400; line-height: 150%;
-			padding-top: 20px;
-			padding-bottom: 20px;
-			color: #999999;
-			font-family: sans-serif;" class="footer">
-				This email  was sent to you because you choose to reset your TaskMaster password . If this is a mistake please report to our support at sunilbandwork@gmail.com.
-		</td>
-	</tr>
-</table>
-</td></tr></table>
-</body>
-</html>
-    `;
-
-    await sendMail(email, "Reset Password", html);
-    return {
-      success: true,
-      message: "Email verification link sent to your mail !",
-    };
-  } catch (error: any) {
-    return { success: false, error: error.message };
+    if (!user) return { error };
+    await setPassword(current.id, password);
+    await createSession(current.id); // Every other session just became invalid; keep this one.
+    return { message: "Password changed. Your other devices are logged out." };
+  } catch (error) {
+    return { error: failure(error) };
   }
 }
 
-export async function resetPasswordAction(
-  token: string,
-  password: string,
-): Promise<ActionResponse> {
+export async function deleteAccountAction(_prev: ActionResponse, formData: FormData): Promise<ActionResponse> {
   try {
-    const { _id } = jwt.verify(
-      token,
-      process.env.NEXT_PUBLIC_JWT_SECRET as string,
-    ) as any;
-
-    if (!_id) {
-      return { success: false, error: "Invalid token" };
-    }
-
-    await connectDB();
-    let hashedPassword = await bcrypt.hash(password.toString(), 10);
-    let user = await UserModel.findByIdAndUpdate(
-      _id,
-      { password: hashedPassword },
-      { new: true },
+    const current = await getCurrentUser();
+    if (!current) return { error: LOGGED_OUT };
+    const { user, error } = await authenticate(
+      { _id: current.id, email: current.email },
+      text(formData, "currentPassword"),
+      "That isn't your current password.",
     );
-
-    if (!user) {
-      return { success: false, error: "No user found" };
-    }
-
-    return { success: true, message: "Password Updated!" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
+    if (!user) return { error };
+    // Tasks first: if this fails halfway, the account is still there to try again.
+    await TaskModel.deleteMany({ user: current.id });
+    await UserModel.deleteOne({ _id: current.id });
+    (await cookies()).delete(SESSION_COOKIE);
+  } catch (error) {
+    return { error: failure(error) };
   }
-}
-
-export async function logoutAction(): Promise<ActionResponse> {
-  try {
-    cookies().delete("taskmastertoken");
-    return { success: true, message: "Logged out successfully" };
-  } catch (error: any) {
-    return { success: false, error: error.message };
-  }
+  redirect("/");
 }
