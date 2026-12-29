@@ -17,9 +17,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { ITask } from "@/types";
+import { haptic } from "@/utils/haptics";
 
 async function restore(task: ITask) {
   const result = await restoreTaskAction(task);
+  haptic(result.error ? "error" : "success");
   if (result.error) toast.error(result.error);
   else toast.success(result.message);
 }
@@ -31,6 +33,7 @@ export function TaskDeleteDialog({ id, title }: { id: string; title: string }) {
   const remove = (formData: FormData) =>
     startTransition(async () => {
       const { error, message, task } = await deleteTaskAction(formData);
+      haptic(task ? "remove" : "error");
       if (!task) {
         toast.error(error);
         return;

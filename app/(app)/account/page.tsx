@@ -22,7 +22,7 @@ export const metadata: Metadata = { title: "Account" };
 export default function AccountPage() {
   return (
     <main className="mx-auto grid max-w-xl gap-6 px-4 py-8 sm:px-6">
-      <h1 className="text-2xl font-semibold tracking-tight">Account</h1>
+      <h1 className="font-heading text-5xl leading-none">Account</h1>
 
       <Card>
         <CardHeader>

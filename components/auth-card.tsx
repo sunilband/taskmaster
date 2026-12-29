@@ -11,7 +11,7 @@ export function AuthCard({ title, children }: { title: string; children: React.R
           <Logo />
         </Link>
         <CardDescription>{TAGLINE}</CardDescription>
-        <CardTitle className="mt-4 text-xl font-semibold">
+        <CardTitle className="mt-4 font-heading text-4xl leading-none">
           <h1>{title}</h1>
         </CardTitle>
       </CardHeader>

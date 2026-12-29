@@ -2,11 +2,11 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* The app is light only; this keeps shadcn's dark: classes from following the OS. */
+/* The app is dark only: <html> always has the class, whatever the OS says. */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-    --font-heading: var(--font-geist);
+    --font-heading: var(--font-teko);
     --font-sans: var(--font-geist);
     --color-ring: var(--ring);
     --color-input: var(--input);
@@ -26,6 +26,13 @@
     --color-card: var(--card);
     --color-foreground: var(--foreground);
     --color-background: var(--background);
+    /* Active is ember, inactive is smoke and completed is mirchi everywhere. All four read as text on the smoked glass. */
+    --color-ember: #ff8f52;
+    --color-smoke: #cfc0b8;
+    --color-mirchi: #a9d95f;
+    --color-haldi: #ffc53d;
+    /* A lit top edge and heat glowing from below. */
+    --inset-shadow-heat: inset 0 1px 0 rgb(255 225 200 / 0.4), inset 0 -10px 14px -8px rgb(255 130 40 / 0.55);
     --radius-sm: calc(var(--radius) * 0.6);
     --radius-md: calc(var(--radius) * 0.8);
     --radius-lg: var(--radius);
@@ -36,25 +43,28 @@
 }
 
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --radius: 0.625rem;
+    color-scheme: dark;
+    --background: #140504;
+    --foreground: #fff1e6;
+    /* Smoked glass. The dense one is for long lists, where reading comes first. */
+    --card: rgb(22 7 5 / 0.55);
+    --card-dense: rgb(22 7 5 / 0.72);
+    --card-foreground: #fff1e6;
+    --popover: rgb(30 10 7 / 0.84);
+    --popover-foreground: #fff1e6;
+    --primary: #d4200c;
+    --primary-foreground: #ffffff;
+    --secondary: rgb(255 215 190 / 0.1);
+    --secondary-foreground: #fff1e6;
+    --muted: rgb(255 215 190 / 0.1);
+    --muted-foreground: #dcc3b6;
+    --accent: rgb(255 110 50 / 0.24);
+    --accent-foreground: #fff1e6;
+    --destructive: #ff8a75;
+    --border: rgb(255 200 170 / 0.15);
+    --input: rgb(255 200 170 / 0.32);
+    --ring: #ffb020;
+    --radius: 0.5rem;
 }
 
 
@@ -70,10 +80,56 @@
     }
 }
 
+/* Smoked glass with a lit rim and a glare that follows the pointer (see Aurora). */
+@utility glass {
+  border: 1px solid rgb(255 190 150 / 0.16);
+  background:
+    radial-gradient(20rem circle at var(--x, -20rem) var(--y, -20rem), rgb(255 150 70 / 0.22), transparent),
+    var(--card);
+  backdrop-filter: blur(20px) saturate(1.5);
+  box-shadow:
+    inset 0 1px 0 rgb(255 220 195 / 0.3),
+    inset 0 -1px 0 rgb(255 110 40 / 0.25),
+    0 24px 48px -20px rgb(0 0 0 / 0.7);
+}
+
+/* A panel with one colour burning in its top right corner, clear of the text. */
+@utility heat-* {
+  background: radial-gradient(70% 160% at 105% -30%, color-mix(in oklch, --value(--color-*) 80%, transparent), transparent) border-box, var(--card);
+}
+
+/* A small label in one colour. */
+@utility tint-* {
+  color: --value(--color-*);
+  background-color: color-mix(in oklch, --value(--color-*) 20%, transparent);
+}
+
+/* What the page looks like before the shader starts. */
+.aurora {
+  background: radial-gradient(70% 90% at 90% 80%, #8f1d0a, transparent), radial-gradient(60% 70% at 60% 0%, #4a0b07, transparent), #140504;
+}
+
+[data-slot="dialog-content"],
+[data-slot="alert-dialog-content"],
+[data-slot="dropdown-menu-content"],
+[data-slot="select-content"],
+[data-sonner-toast] {
+  backdrop-filter: blur(24px) saturate(1.5);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --card: rgb(22 7 5 / 0.82);
+    --card-dense: rgb(22 7 5 / 0.88);
+    --popover: rgb(30 10 7 / 0.96);
+  }
+}
+
 /* Quill content. Descriptions saved by the old app use Quill 1 markup, which Quill 2's stylesheet no longer covers. */
 .ql-editor.rich-text {
   height: auto;
-  padding: 0;
+  padding: 0.75rem 1rem;
+  border-radius: var(--radius-lg);
   font: inherit;
   overflow-wrap: anywhere;
 }
@@ -95,8 +151,17 @@
 .ql-editor.rich-text pre {
   padding: 0.5rem 0.75rem;
   border-radius: var(--radius-md);
-  background: var(--muted);
+  background: rgb(43 16 9 / 0.08);
   white-space: pre-wrap;
+}
+
+/* Notes stay on light paper: people have saved black text and highlights that would vanish on dark glass. */
+.ql-editor.rich-text,
+.task-editor .ql-toolbar.ql-snow,
+.task-editor .ql-container.ql-snow {
+  background: #fff6ee;
+  color: #2b1009;
+  color-scheme: light;
 }
 
 /* Quill editor, dressed like the shadcn inputs */
@@ -116,7 +181,7 @@
   border-color: var(--ring);
 }
 .task-editor .ql-editor.ql-blank::before {
-  color: var(--muted-foreground);
+  color: #7a5648;
   font-style: normal;
 }
 

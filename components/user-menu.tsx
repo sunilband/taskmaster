@@ -21,7 +21,7 @@ export async function UserMenu() {
       <Button asChild variant="ghost" className="h-10">
         <Link href="/account">
           <Avatar className="size-7">
-            <AvatarFallback>{initials}</AvatarFallback>
+            <AvatarFallback className="bg-primary text-xs font-semibold text-primary-foreground">{initials}</AvatarFallback>
           </Avatar>
           <span className="max-sm:sr-only">{user.name}</span>
           <span className="sr-only">, account settings</span>

@@ -5,8 +5,8 @@
   "description": "Keep your tasks and notes in one place.",
   "start_url": "/tasks",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#ffffff",
+  "background_color": "#140504",
+  "theme_color": "#140504",
   "orientation": "portrait",
   "icons": [
     {
