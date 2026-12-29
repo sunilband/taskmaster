@@ -11,6 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { PRIORITIES, STATUSES, type ITask } from "@/types";
+import { confetti } from "@/utils/confetti";
+import { haptic } from "@/utils/haptics";
 
 type FormTask = Pick<ITask, "_id" | "task" | "desc" | "priority" | "status">;
 
@@ -34,8 +36,14 @@ export function TaskFormDialog({ task, children }: { task?: FormTask; children: 
 function TaskForm({ task, onSaved }: { task?: FormTask; onSaved: () => void }) {
   const [error, submit, pending] = useActionState(async (_prev: string | undefined, formData: FormData) => {
     const result = await (task ? updateTaskAction : createTaskAction)(formData);
-    if (result.error) return result.error;
+    if (result.error) {
+      haptic("error");
+      return result.error;
+    }
     toast.success(result.message);
+    const completed = formData.get("status") === "Completed" && task?.status !== "Completed";
+    haptic(completed ? "complete" : "success");
+    if (completed) confetti();
     onSaved();
   }, undefined);
 

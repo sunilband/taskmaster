@@ -1,11 +1,12 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useEffect, useId } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import type { ActionResponse } from "@/types";
+import { haptic } from "@/utils/haptics";
 
 const NEW_PASSWORD = {
   name: "password",
@@ -42,6 +43,11 @@ type Props = {
 export function AuthForm({ action, fields, submitLabel, token, name: initialName, repeatable, destructive }: Props) {
   const formId = useId();
   const [state, submit, pending] = useActionState(action, {});
+
+  useEffect(() => {
+    if (state.error) haptic("error");
+    else if (state.message) haptic("success");
+  }, [state]);
 
   if (state.message && !repeatable) return <p role="status" className="text-lg">{state.message}</p>;
 

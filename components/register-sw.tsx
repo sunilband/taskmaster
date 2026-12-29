@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { hapticTaps } from '@/utils/haptics';
 import '@/utils/installPrompt'; // Loaded on every page, so the install event is never missed.
 
 export default function RegisterSW() {
@@ -12,6 +13,8 @@ export default function RegisterSW() {
         .catch((err) => console.log('SW failed', err));
     }
   }, []);
+
+  useEffect(hapticTaps, []);
 
   return null;
 }
